@@ -75,9 +75,9 @@ def md(s: Path) -> str:
     lines.append("### Notes")
     lines.append("")
     lines.append(
-        "- The two managers in this repository are signed with **different** "
-        "certificates on purpose, so both can be registered at once without the "
-        "dynamic-manager signature collision."
+        "- Each manager in this repository is signed with its **own** distinct "
+        "certificate on purpose, so several can be registered as dynamic managers "
+        "at once without a signature collision."
     )
     lines.append(
         "- These are automated builds. They are **not** hardware-validated by CI; "
