@@ -77,6 +77,23 @@ jobs:
           path: .watch/bakasu.firstseen
           key: firstseen-bakasu-${{ steps.d.outputs.bakasu_sha }}
 
+      - name: Restore first-seen (FinaSU)
+        id: fs_fina
+        if: steps.d.outputs.finasu_changed == 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .watch/finasu.firstseen
+          key: firstseen-finasu-${{ steps.d.outputs.finasu_sha }}
+      - name: Record first-seen (FinaSU)
+        if: steps.d.outputs.finasu_changed == 'true' && steps.fs_fina.outputs.cache-hit != 'true'
+        run: mkdir -p .watch && date +%s > .watch/finasu.firstseen
+      - name: Save first-seen (FinaSU)
+        if: steps.d.outputs.finasu_changed == 'true' && steps.fs_fina.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .watch/finasu.firstseen
+          key: firstseen-finasu-${{ steps.d.outputs.finasu_sha }}
+
       # ---- "already dispatched this SHA" markers -----------------------------
       - name: Restore dispatched marker (KernelSU-Next)
         if: steps.d.outputs.kernelsu_next_changed == 'true'
@@ -90,6 +107,12 @@ jobs:
         with:
           path: .watch/bakasu.dispatched
           key: dispatched-bakasu-${{ steps.d.outputs.bakasu_sha }}
+      - name: Restore dispatched marker (FinaSU)
+        if: steps.d.outputs.finasu_changed == 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .watch/finasu.dispatched
+          key: dispatched-finasu-${{ steps.d.outputs.finasu_sha }}
 
       # ---- debounce decision -------------------------------------------------
       - name: Decide (10-minute quiet period)
@@ -99,7 +122,9 @@ jobs:
           KERNELSU_NEXT_SHA:     ${{ steps.d.outputs.kernelsu_next_sha }}
           BAKASU_CHANGED:        ${{ steps.d.outputs.bakasu_changed }}
           BAKASU_SHA:            ${{ steps.d.outputs.bakasu_sha }}
-        run: python3 tools/backend-refresh/watch_decide.py kernelsu-next bakasu
+          FINASU_CHANGED:        ${{ steps.d.outputs.finasu_changed }}
+          FINASU_SHA:            ${{ steps.d.outputs.finasu_sha }}
+        run: python3 tools/backend-refresh/watch_decide.py kernelsu-next bakasu finasu
 
       # ---- never stack rebuilds: skip while a refresh is queued/running ------
       - name: Check for an active refresh run
@@ -143,3 +168,9 @@ jobs:
         with:
           path: .watch/bakasu.dispatched
           key: dispatched-bakasu-${{ steps.d.outputs.bakasu_sha }}
+      - name: Mark dispatched (FinaSU)
+        if: steps.dispatch.outcome == 'success' && contains(steps.decide.outputs.settled, 'finasu')
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .watch/finasu.dispatched
+          key: dispatched-finasu-${{ steps.d.outputs.finasu_sha }}

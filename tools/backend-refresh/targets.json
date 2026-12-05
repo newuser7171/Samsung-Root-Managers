@@ -36,6 +36,21 @@
           "new": "size: {CERT_SIZE_HEX}, hash: {CERT_HASH}"
         }
       ]
+    },
+    "finasu": {
+      "display_name": "FinaSU (Samsung)",
+      "release_tag": "finasu-samsung",
+      "upstream_repo": "LyraVoid/FinaSU",
+      "upstream_branch": "master",
+      "mirror_branch": "upstream-finasu",
+      "patch": "patches/finasu-samsung.patch",
+      "patch_base": "0383600a527a0b37c07d64de2bc0419172d5b576",
+      "keystore": "keystores/finasu.jks",
+      "keystore_password": "samsung-finasu",
+      "key_alias": "finasu",
+      "driver_version_formula": "30000 + git_commit_count",
+      "build_workflow": ".github/workflows/build-finasu.yml",
+      "cert_replace": []
     }
   }
 }

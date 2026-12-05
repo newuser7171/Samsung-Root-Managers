@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Force a rebuild regardless of upstream: "", "all", "kernelsu-next", or "bakasu"'
+        description: 'Force a rebuild regardless of upstream: "", "all", "kernelsu-next", "bakasu", or "finasu"'
         required: false
         default: ''
         type: string
@@ -43,6 +43,8 @@ jobs:
       kernelsu_next_sha:     ${{ steps.d.outputs.kernelsu_next_sha }}
       bakasu_changed:        ${{ steps.d.outputs.bakasu_changed }}
       bakasu_sha:            ${{ steps.d.outputs.bakasu_sha }}
+      finasu_changed:        ${{ steps.d.outputs.finasu_changed }}
+      finasu_sha:            ${{ steps.d.outputs.finasu_sha }}
       any_changed:           ${{ steps.d.outputs.any_changed }}
     steps:
       - uses: actions/checkout@v7
@@ -96,6 +98,9 @@ jobs:
           mirror Baka-SU/BakaSU main  upstream-bakasu \
             "${{ steps.d.outputs.bakasu_sha }}" "${{ steps.d.outputs.bakasu_changed }}" \
             || echo "::warning::bakasu mirror step errored; continuing"
+          mirror LyraVoid/FinaSU master  upstream-finasu \
+            "${{ steps.d.outputs.finasu_sha }}" "${{ steps.d.outputs.finasu_changed }}" \
+            || echo "::warning::finasu mirror step errored; continuing"
           echo "mirror step done"
 
   # =========================================================================
@@ -112,6 +117,13 @@ jobs:
     uses: ./.github/workflows/build-bakasu.yml
     with:
       upstream_sha: ${{ needs.detect.outputs.bakasu_sha }}
+
+  build-finasu:
+    needs: detect
+    if: needs.detect.outputs.finasu_changed == 'true'
+    uses: ./.github/workflows/build-finasu.yml
+    with:
+      upstream_sha: ${{ needs.detect.outputs.finasu_sha }}
 
   # =========================================================================
   release-kernelsu-next:
@@ -182,6 +194,40 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: state-bakasu, path: state/bakasu.json }
 
+  release-finasu:
+    needs: [detect, build-finasu]
+    if: needs.detect.outputs.finasu_changed == 'true' && needs.build-finasu.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: finasu-samsung
+      TITLE: FinaSU (Samsung)
+      STATE: state/finasu.json
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { pattern: fina-*, path: dl }
+      - name: Collect release assets
+        run: |
+          tools/backend-refresh/collect_assets.sh fina dl release-assets | tee assets.txt
+      - name: Update state + render notes
+        run: |
+          python3 tools/backend-refresh/update_state.py --state "$STATE" --mode rebuild \
+            --field last_built_sha=${{ needs.detect.outputs.finasu_sha }} \
+            --field last_built_short=${{ needs.build-finasu.outputs.upstream_short }} \
+            --field driver_version=${{ needs.build-finasu.outputs.driver_version }} \
+            --field uapi_version=${{ needs.build-finasu.outputs.uapi_version }} \
+            --field version_name=${{ needs.build-finasu.outputs.version_name }} \
+            --field manager_version_code=${{ needs.build-finasu.outputs.driver_version }} \
+            --field cert_size_hex=${{ needs.build-finasu.outputs.cert_size_hex }} \
+            --field cert_hash=${{ needs.build-finasu.outputs.cert_hash }} \
+            --assets-file assets.txt
+          python3 tools/backend-refresh/render_release_notes.py "$STATE" > notes.md
+      - name: Publish rolling release
+        run: tools/backend-refresh/publish_release.sh "$TAG" "$TITLE" release-assets notes.md
+      - uses: actions/upload-artifact@v7
+        with: { name: state-finasu, path: state/finasu.json }
+
   # =========================================================================
   heartbeat:
     needs: detect
@@ -205,14 +251,17 @@ jobs:
           }
           beat kernelsu-next-samsung state/kernelsu-next.json
           beat bakasu-samsung        state/bakasu.json
+          beat finasu-samsung        state/finasu.json
       - uses: actions/upload-artifact@v7
         with: { name: state-kernelsu-next, path: state/kernelsu-next.json }
       - uses: actions/upload-artifact@v7
         with: { name: state-bakasu, path: state/bakasu.json }
+      - uses: actions/upload-artifact@v7
+        with: { name: state-finasu, path: state/finasu.json }
 
   # =========================================================================
   persist-state:
-    needs: [detect, release-kernelsu-next, release-bakasu, heartbeat]
+    needs: [detect, release-kernelsu-next, release-bakasu, release-finasu, heartbeat]
     if: always() && needs.detect.result == 'success'
     runs-on: ubuntu-latest
     steps:

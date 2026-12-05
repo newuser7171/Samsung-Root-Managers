@@ -1,0 +1,17 @@
+{
+  "backend_id": "finasu",
+  "display_name": "FinaSU (Samsung)",
+  "upstream_repo": "LyraVoid/FinaSU",
+  "upstream_branch": "master",
+  "last_built_sha": "",
+  "last_built_short": "",
+  "driver_version": "",
+  "uapi_version": "",
+  "version_name": "",
+  "manager_version_code": "",
+  "cert_size_hex": "0x351",
+  "cert_hash": "53c400fdf48bb93a115ed273195e5f2b06b4770960f5c2037706b5d80a34d3a1",
+  "release_updated_utc": "",
+  "last_run_utc": "",
+  "assets": []
+}
