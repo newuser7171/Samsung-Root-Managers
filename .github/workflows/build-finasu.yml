@@ -1,15 +1,10 @@
 name: Build FinaSU (Samsung)
 
 # Reusable build for the FinaSU manager with Galaxy S26 Ultra (KDP/RKP/DEFEX
-# late-load) compatibility. Mirrors FinaSU's own CI (DDK LKM + ksuinit + ksud +
-# gradle + repack_apk.py) but re-materializes fresh upstream @ inputs.upstream_sha,
-# re-applies this repo's Samsung patch set, and signs with FinaSU's own cert.
-#
-# First-pass scope: core root (kernelsu.ko + ksud + manager APK). FolkZygisk,
-# Sui and nomount.ko are NOT staged yet — ksud still builds and core root works;
-# those features degrade until added in a follow-up once the core is confirmed.
-#
-# Artifacts are prefixed `fina-` so all three backends can build in one run.
+# late-load) compatibility. Mirrors FinaSU's own CI (DDK LKM + nomount + Sui +
+# FolkZygisk + ksuinit + ksud + gradle + repack_apk.py) but re-materializes fresh
+# upstream @ inputs.upstream_sha, re-applies this repo's Samsung patch set, and
+# signs with FinaSU's own cert. All artifacts are prefixed `fina-`.
 
 on:
   workflow_call:
@@ -70,6 +65,7 @@ jobs:
             --patch "$PATCH" --keystore "$KEYSTORE" --storepass "$STOREPASS" --alias "$KEY_ALIAS" \
             --driver-extra 0 --out src
 
+  # ---- kernelsu.ko + nomount.ko per KMI (aarch64 + x86_64) --------------------
   lkm:
     needs: meta
     strategy:
@@ -97,11 +93,17 @@ jobs:
           OUT=/github/workspace/out/aarch64; mkdir -p "$OUT"
           cp kernelsu.ko "$OUT/${{ matrix.kmi }}_kernelsu.ko"
           llvm-strip -d "$OUT/${{ matrix.kmi }}_kernelsu.ko"
-      - name: Upload aarch64 ko
+      - name: Build nomount.ko (aarch64)
+        run: |
+          NOMOUNT_OUT=/github/workspace/out/aarch64/${{ matrix.kmi }}_nomount.ko \
+            sh "src/userspace/nomount/build-lkm.sh"
+      - name: Upload aarch64 modules
         uses: actions/upload-artifact@v7
         with:
           name: fina-aarch64-${{ matrix.kmi }}-lkm
-          path: /github/workspace/out/aarch64/${{ matrix.kmi }}_kernelsu.ko
+          path: |
+            /github/workspace/out/aarch64/${{ matrix.kmi }}_kernelsu.ko
+            /github/workspace/out/aarch64/${{ matrix.kmi }}_nomount.ko
           if-no-files-found: error
       - name: Build kernelsu.ko (x86_64)
         run: |
@@ -138,13 +140,51 @@ jobs:
           OUT=/github/workspace/out/x86_64; mkdir -p "$OUT"
           cp kernelsu.ko "$OUT/${{ matrix.kmi }}_kernelsu.ko"
           llvm-strip -d "$OUT/${{ matrix.kmi }}_kernelsu.ko"
-      - name: Upload x86_64 ko
+      - name: Build nomount.ko (x86_64)
+        run: |
+          NOMOUNT_ARCH=x86_64 KDIR=/opt/ddk/kdir-x64/${{ matrix.kmi }} \
+            NOMOUNT_OUT=/github/workspace/out/x86_64/${{ matrix.kmi }}_nomount.ko \
+            sh "src/userspace/nomount/build-lkm.sh"
+      - name: Upload x86_64 modules
         uses: actions/upload-artifact@v7
         with:
           name: fina-x86_64-${{ matrix.kmi }}-lkm
-          path: /github/workspace/out/x86_64/${{ matrix.kmi }}_kernelsu.ko
+          path: |
+            /github/workspace/out/x86_64/${{ matrix.kmi }}_kernelsu.ko
+            /github/workspace/out/x86_64/${{ matrix.kmi }}_nomount.ko
           if-no-files-found: error
 
+  # ---- Sui payload (gradle zipRelease) ---------------------------------------
+  sui:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Materialize source
+        run: |
+          tools/backend-refresh/prepare_source.sh \
+            --repo "$UPSTREAM_REPO" --sha "${{ needs.meta.outputs.upstream_sha }}" \
+            --patch "$PATCH" --skip-signing --out src
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - name: Install pinned NDK for Sui
+        run: |
+          ndk=$(sed -n 's/^android\.ndkVersion=//p' src/userspace/sui/gradle.properties)
+          echo "Sui NDK: $ndk"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" >/dev/null
+      - uses: gradle/actions/setup-gradle@v5
+        with: { cache-disabled: true }
+      - name: Build the Sui payload
+        working-directory: src/userspace/sui
+        run: ./gradlew zipRelease --console=plain
+      - name: Upload Sui payload
+        uses: actions/upload-artifact@v7
+        with:
+          name: fina-sui-payload
+          path: src/userspace/sui/out/*.zip
+          if-no-files-found: error
+
+  # ---- ksuinit (aarch64 / x86_64 / riscv64) ----------------------------------
   ksuinit:
     needs: meta
     strategy:
@@ -190,8 +230,9 @@ jobs:
           path: src/target/${{ matrix.triple }}/release/ksuinit
           if-no-files-found: error
 
+  # ---- ksud per target (bundles kernelsu+nomount .ko, ksuinit, Sui, FolkZygisk)
   ksud:
-    needs: [meta, lkm, ksuinit]
+    needs: [meta, lkm, ksuinit, sui]
     strategy:
       fail-fast: false
       matrix:
@@ -204,27 +245,56 @@ jobs:
           tools/backend-refresh/prepare_source.sh \
             --repo "$UPSTREAM_REPO" --sha "${{ needs.meta.outputs.upstream_sha }}" \
             --patch "$PATCH" --skip-signing --out src
-      - uses: nttld/setup-ndk@v1
-        id: ndk
-        with: { ndk-version: r29 }
-      - name: Download LKM + ksuinit
-        uses: actions/download-artifact@v7
-        with: { pattern: fina-*, path: dl }
-      - name: Stage kernelsu.ko + ksuinit
-        run: |
-          cd src
-          mkdir -p userspace/ksud/bin/aarch64 userspace/ksud/bin/x86_64 userspace/ksud/bin/riscv64
-          cp ../dl/fina-aarch64-android*-lkm/*_kernelsu.ko userspace/ksud/bin/aarch64/
-          cp ../dl/fina-x86_64-android*-lkm/*_kernelsu.ko userspace/ksud/bin/x86_64/
-          cp "$(find ../dl/fina-ksuinit-aarch64 -type f -name ksuinit | head -1)" userspace/ksud/bin/aarch64/
-          cp "$(find ../dl/fina-ksuinit-x86_64  -type f -name ksuinit | head -1)" userspace/ksud/bin/x86_64/
-          cp "$(find ../dl/fina-ksuinit-riscv64 -type f -name ksuinit | head -1)" userspace/ksud/bin/riscv64/
-          chmod +x userspace/ksud/bin/*/ksuinit || true
-      - name: Setup Rust
+      - name: Setup rustup
         run: |
           rustup update nightly
           rustup default nightly
           rustup target add ${{ matrix.target }} || rustup component add rust-src
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with: { ndk-version: r29 }
+      - name: Download LKM + ksuinit + Sui payload
+        uses: actions/download-artifact@v7
+        with: { pattern: fina-*, path: dl }
+      - name: Stage kernelsu.ko + nomount.ko + ksuinit
+        run: |
+          cd src
+          mkdir -p userspace/ksud/bin/aarch64 userspace/ksud/bin/x86_64 userspace/ksud/bin/riscv64
+          cp ../dl/fina-aarch64-android*-lkm/*_kernelsu.ko userspace/ksud/bin/aarch64/
+          cp ../dl/fina-aarch64-android*-lkm/*_nomount.ko  userspace/ksud/bin/aarch64/
+          cp ../dl/fina-x86_64-android*-lkm/*_kernelsu.ko  userspace/ksud/bin/x86_64/
+          cp ../dl/fina-x86_64-android*-lkm/*_nomount.ko   userspace/ksud/bin/x86_64/
+          cp "$(find ../dl/fina-ksuinit-aarch64 -type f -name ksuinit | head -1)" userspace/ksud/bin/aarch64/
+          cp "$(find ../dl/fina-ksuinit-x86_64  -type f -name ksuinit | head -1)" userspace/ksud/bin/x86_64/
+          cp "$(find ../dl/fina-ksuinit-riscv64 -type f -name ksuinit | head -1)" userspace/ksud/bin/riscv64/
+          chmod +x userspace/ksud/bin/*/ksuinit || true
+      - name: Stage the Sui payload
+        if: ${{ matrix.target != 'riscv64-linux-android' }}
+        run: |
+          cd src
+          case "${{ matrix.target }}" in
+            aarch64-linux-android) bindir=aarch64 ;;
+            x86_64-linux-android)  bindir=x86_64 ;;
+          esac
+          zip=$(ls -t ../dl/fina-sui-payload/*.zip | head -1)
+          version=$(sed -n 's/^version=//p' userspace/sui/payload-version.txt)
+          version_code=$(sed -n 's/^version_code=//p' userspace/sui/payload-version.txt)
+          python3 userspace/sui/package.py --zip "$zip" --target "$bindir" \
+            --assets "userspace/ksud/bin/$bindir" --version "$version" --version-code "$version_code" --force
+          test -f "userspace/ksud/bin/$bindir/sui/payload.json"
+      - name: Build and package FolkZygisk
+        if: ${{ matrix.target != 'riscv64-linux-android' }}
+        env:
+          NDK_PATH: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          cd src
+          case "${{ matrix.target }}" in
+            aarch64-linux-android) archs="arm64-v8a armeabi-v7a"; assets=aarch64 ;;
+            x86_64-linux-android)  archs="x86_64 x86"; assets=x86_64 ;;
+          esac
+          make -C userspace/folkzygisk BUILD_TYPE=release ARCHS="$archs" NDK_PATH="$NDK_PATH"
+          python3 userspace/folkzygisk/package.py --stage userspace/folkzygisk/build/stage/release \
+            --assets "userspace/ksud/bin/$assets" --target "$assets"
       - name: Build ksud (${{ matrix.target }})
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
