@@ -76,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kmi: [android12-5.10, android13-5.10, android13-5.15, android14-5.15, android14-6.1, android15-6.6, android16-6.12, android17-6.18]
+        kmi: [android13-5.15]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/ylarod/ddk-min:${{ matrix.kmi }}-20260828
@@ -93,8 +93,7 @@ jobs:
           cd src/kernel
           CONFIG_KSU=m CC=clang make \
             KSU_NEXT_MANAGER_SIZE=${{ needs.meta.outputs.cert_size_hex }} \
-            KSU_NEXT_MANAGER_HASH=${{ needs.meta.outputs.cert_hash }} \
-            CONFIG_KSU_SAMSUNG_KDP=y CONFIG_KSU_SAMSUNG_RKP=y CONFIG_KSU_SAMSUNG_DEFEX=y CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT=y
+            KSU_NEXT_MANAGER_HASH=${{ needs.meta.outputs.cert_hash }}
           OUT=/github/workspace/out/aarch64; mkdir -p "$OUT"
           cp kernelsu.ko "$OUT/${{ matrix.kmi }}_kernelsu.ko"
           llvm-strip -d "$OUT/${{ matrix.kmi }}_kernelsu.ko"
@@ -105,45 +104,6 @@ jobs:
           name: ksun-aarch64-${{ matrix.kmi }}-ksu-lkm
           path: /github/workspace/out/aarch64/${{ matrix.kmi }}_kernelsu.ko
           if-no-files-found: error
-      - name: Build kernelsu.ko (x86_64)
-        run: |
-          cd src/kernel
-          make clean
-          unset ARCH CROSS_COMPILE
-          export ARCH=x86_64
-          kmi=${{ matrix.kmi }}
-          pushd /opt/ddk/src/$kmi
-          export KDIR=/opt/ddk/kdir-x64/$kmi
-          MODPOST=scripts/mod/modpost.c
-          sed -i -E 's/^([[:space:]]*)check_exports\(mod\);/\1\/\/ check_exports(mod);/' "$MODPOST" || true
-          sed -i -E 's/^([[:space:]]*)s->module = exp->module;/\1\/\/ s->module = exp->module;/' "$MODPOST" || true
-          sed -i 's/^static void check_exports(/static void __attribute__((unused)) check_exports(/' "$MODPOST" || true
-          sed -i 's/__version_ext_names\\") =\\n/__version_ext_names\\") = \\"\\"\\n/' "$MODPOST" || true
-          make O=$KDIR gki_defconfig
-          scripts/config --file $KDIR/.config -d LTO_CLANG -e LTO_NONE -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d THINLTO
-          if [ "$kmi" == "android16-6.12" ] || [ "$kmi" == "android17-6.18" ]; then
-            scripts/config --file $KDIR/.config -e CONFIG_CFI_ICALL_NORMALIZE_INTEGERS
-          fi
-          make O=$KDIR modules_prepare
-          make O=$KDIR security/selinux/built-in.a
-          popd
-          MDIR=$(realpath .)
-          if [ "$kmi" == "android17-6.18" ]; then
-            make -C $KDIR M=$MDIR MO=$MDIR compile_commands.json modules CONFIG_KSU=m CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y \
-              KSU_NEXT_MANAGER_SIZE=${{ needs.meta.outputs.cert_size_hex }} KSU_NEXT_MANAGER_HASH=${{ needs.meta.outputs.cert_hash }}
-          else
-            make -C $KDIR M=$MDIR src=$MDIR compile_commands.json modules CONFIG_KSU=m CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y \
-              KSU_NEXT_MANAGER_SIZE=${{ needs.meta.outputs.cert_size_hex }} KSU_NEXT_MANAGER_HASH=${{ needs.meta.outputs.cert_hash }}
-          fi
-          OUT=/github/workspace/out/x86_64; mkdir -p "$OUT"
-          cp kernelsu.ko "$OUT/${{ matrix.kmi }}_kernelsu.ko"
-          llvm-strip -d "$OUT/${{ matrix.kmi }}_kernelsu.ko"
-      - name: Upload x86_64 ksu ko
-        uses: actions/upload-artifact@v7
-        with:
-          name: ksun-x86_64-${{ matrix.kmi }}-ksu-lkm
-          path: /github/workspace/out/x86_64/${{ matrix.kmi }}_kernelsu.ko
-          if-no-files-found: error
 
   # ---- susfs_guard_lkm.ko per KMI (aarch64) ----------------------------------
   lkm-susfs:
@@ -151,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kmi: [android12-5.10, android13-5.10, android13-5.15, android14-5.15, android14-6.1, android15-6.6, android16-6.12, android17-6.18]
+        kmi: [android13-5.15]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/ylarod/ddk-min:${{ matrix.kmi }}-20260828
@@ -194,12 +154,11 @@ jobs:
       - name: Setup rustup
         run: |
           rustup update stable
-          rustup target add aarch64-linux-android x86_64-linux-android
-          rustup toolchain install nightly-2026-09-23 --profile minimal --component rust-src
+          rustup target add aarch64-linux-android
       - uses: nttld/setup-ndk@v1
         id: ndk
         with: { ndk-version: r29 }
-      - name: Build ksuinit (aarch64 + x86_64)
+      - name: Build ksuinit (aarch64)
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
@@ -211,32 +170,9 @@ jobs:
           B="$($CP --print-resource-dir)/lib/linux/libclang_rt.builtins-aarch64-android.a"
           RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wno-unused-command-line-argument -C link-arg=$B" \
             cargo build --target=aarch64-linux-android --release
-          # x86_64
-          CP="$LLVM_BIN/x86_64-linux-android26-clang"
-          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CP"
-          B="$($CP --print-resource-dir)/lib/linux/libclang_rt.builtins-x86_64-android.a"
-          RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wno-unused-command-line-argument -C link-arg=$B" \
-            cargo build --target=x86_64-linux-android --release
-      - name: Build ksuinit (riscv64)
-        env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: |
-          LLVM_BIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-          CP="$LLVM_BIN/riscv64-linux-android35-clang"
-          export CARGO_TARGET_RISCV64_LINUX_ANDROID_LINKER="$CP"
-          B="$($CP --print-resource-dir)/lib/linux/libclang_rt.builtins-riscv64-android.a"
-          cd src/userspace/ksuinit
-          RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wno-unused-command-line-argument -C link-arg=$B" \
-            cargo +nightly-2026-09-23 build -Z build-std=std,panic_abort --target=riscv64-linux-android --release --config ../../.github/riscv64-cargo.toml
       - name: Upload ksuinit (aarch64)
         uses: actions/upload-artifact@v7
         with: { name: ksun-ksuinit-aarch64, path: src/userspace/ksuinit/target/aarch64-linux-android/release/ksuinit, if-no-files-found: error }
-      - name: Upload ksuinit (x86_64)
-        uses: actions/upload-artifact@v7
-        with: { name: ksun-ksuinit-x86_64, path: src/userspace/ksuinit/target/x86_64-linux-android/release/ksuinit, if-no-files-found: error }
-      - name: Upload ksuinit (riscv64)
-        uses: actions/upload-artifact@v7
-        with: { name: ksun-ksuinit-riscv64, path: src/userspace/ksuinit/target/riscv64-linux-android/release/ksuinit, if-no-files-found: error }
 
   # ---- ksud per target (bundles ksu + susfs LKMs and ksuinit) -----------------
   ksud:
@@ -244,7 +180,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-linux-android, x86_64-linux-android, riscv64-linux-android]
+        target: [aarch64-linux-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -264,13 +200,10 @@ jobs:
       - name: Stage LKMs + ksuinit into ksud bin
         run: |
           cd src
-          mkdir -p userspace/ksud/bin/aarch64 userspace/ksud/bin/x86_64 userspace/ksud/bin/riscv64
+          mkdir -p userspace/ksud/bin/aarch64
           cp ../dl/ksun-aarch64-android*-ksu-lkm/*_kernelsu.ko userspace/ksud/bin/aarch64/
-          cp ../dl/ksun-x86_64-android*-ksu-lkm/*_kernelsu.ko userspace/ksud/bin/x86_64/
           cp ../dl/ksun-aarch64-android*-susfs-lkm/*_susfs_guard_lkm.ko userspace/ksud/bin/aarch64/
           cp ../dl/ksun-ksuinit-aarch64/ksuinit userspace/ksud/bin/aarch64/
-          cp ../dl/ksun-ksuinit-x86_64/ksuinit userspace/ksud/bin/x86_64/
-          cp ../dl/ksun-ksuinit-riscv64/ksuinit userspace/ksud/bin/riscv64/
           chmod +x userspace/ksud/bin/*/ksuinit || true
       - name: Setup Rust
         run: |
@@ -347,10 +280,8 @@ jobs:
             echo "KEY_ALIAS=$KEY_ALIAS"
             echo "KEY_PASSWORD=$STOREPASS"
           } >> gradle.properties
-          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/x86_64 app/src/main/jniLibs/riscv64
+          mkdir -p app/src/main/jniLibs/arm64-v8a
           cp "$(find ../../dl/ksun-ksud-aarch64-linux-android -type f -name ksud | head -1)" app/src/main/jniLibs/arm64-v8a/libksud.so
-          cp "$(find ../../dl/ksun-ksud-x86_64-linux-android  -type f -name ksud | head -1)" app/src/main/jniLibs/x86_64/libksud.so
-          cp "$(find ../../dl/ksun-ksud-riscv64-linux-android -type f -name ksud | head -1)" app/src/main/jniLibs/riscv64/libksud.so
       - name: Build APK
         working-directory: src/manager
         run: ./gradlew clean assembleRelease
